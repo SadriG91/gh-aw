@@ -108,7 +108,7 @@ func (e *ClaudeEngine) GetSecretValidationStep(workflowData *WorkflowData) GitHu
 }
 
 func claudeSkipsStaticSecret(provider LLMProvider, workflowData *WorkflowData) bool {
-	return provider == LLMProviderAnthropic && (isAnthropicWIF(workflowData) || isDatabricksOIDC(workflowData)) ||
+	return provider == LLMProviderAnthropic && anthropicUsesOIDC(workflowData) ||
 		provider == LLMProviderGitHub && hasCopilotRequestsWritePermission(workflowData)
 }
 

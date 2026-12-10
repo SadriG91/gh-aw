@@ -1147,6 +1147,11 @@ func validateAzureWIFEngineAuth(workflowData *WorkflowData) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("engine.auth with provider=azure requires the following fields: %s", strings.Join(missing, ", "))
 	}
+	if ResolveEngineID(workflowData) == "claude" &&
+		NewClaudeEngine().ResolveLLMProvider(workflowData) == LLMProviderAnthropic &&
+		extractAPITargetHost(workflowData, "ANTHROPIC_BASE_URL") == "" {
+		return errors.New("engine.auth with provider=azure and the Claude engine requires engine.env.ANTHROPIC_BASE_URL naming the Entra-protected Anthropic Messages endpoint. Example:\n\nengine:\n  id: claude\n  auth:\n    type: github-oidc\n    provider: azure\n    azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}\n    azure-client-id: ${{ vars.AZURE_CLIENT_ID }}\n    azure-scope: ${{ vars.AI_GATEWAY_SCOPE }}\n  env:\n    ANTHROPIC_BASE_URL: ${{ vars.AI_GATEWAY_BASE_URL }}")
+	}
 	return nil
 }
 

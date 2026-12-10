@@ -34,6 +34,7 @@ Configure the authentication method your AI engine needs before running your fir
 
 - **Standard:** [`ANTHROPIC_API_KEY`](#anthropic_api_key) — static API key from Anthropic Console
 - **Keyless alternative:** [`engine.auth` Anthropic WIF](#anthropic-workload-identity-federation-wif) — short-lived OIDC token via federation rule; no long-lived secret on the repo
+- **Keyless alternative:** [Azure Entra OIDC](#claude-azure-entra-oidc) through the AWF API proxy, for an Entra-protected Anthropic Messages endpoint
 
 ### Codex
 
@@ -272,6 +273,51 @@ engine:
 Values explicitly set in `engine.env` override auth-derived environment variables. For Databricks OIDC, `AWF_AUTH_TYPE` and `AWF_AUTH_PROVIDER` must match the declared authentication, and an overridden workspace host must also be a literal HTTPS origin.
 
 For static credentials, `sandbox.agent.targets.anthropic.auth-header` and `auth-scheme` can configure the upstream header and HTTP scheme, for example `Authorization` and `Bearer`. The same fields are available for the `openai` target. `auth-scheme` requires AWF and the API proxy image v0.29.21 or newer and does not change OIDC authentication.
+
+### Claude Azure Entra OIDC
+
+Claude can use an Entra-protected Anthropic Messages endpoint, such as an
+internal AI gateway, without `ANTHROPIC_API_KEY`. The AWF API proxy exchanges the
+GitHub OIDC assertion for an Entra access token, refreshes it, and sends it
+upstream as `Authorization: Bearer`. Claude receives the internal proxy address
+and a non-secret placeholder; the token and Actions OIDC request credentials
+stay outside the agent sandbox.
+
+The Entra application needs a federated credential matching the workflow's
+GitHub OIDC issuer (`https://token.actions.githubusercontent.com`), subject, and
+audience, plus access to the target API. The workflow requires
+`id-token: write` and the AWF agent sandbox.
+
+```aw wrap
+permissions:
+  contents: read
+  id-token: write
+engine:
+  id: claude
+  auth:
+    type: github-oidc
+    provider: azure
+    azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+    azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+    azure-scope: ${{ vars.AI_GATEWAY_SCOPE }}
+  env:
+    ANTHROPIC_BASE_URL: ${{ vars.AI_GATEWAY_BASE_URL }}
+network:
+  allowed:
+    - defaults
+    - gateway.example.com
+    - login.microsoftonline.com
+```
+
+`engine.env.ANTHROPIC_BASE_URL` is required: AWF binds Entra tokens only to an
+explicitly configured upstream, so the compiler rejects Azure OIDC for Claude
+without it. Set `azure-scope` to the endpoint's Entra scope; the default,
+`https://cognitiveservices.azure.com/.default`, only suits Azure AI resources.
+Inherited Claude threat detection and same-provider Anthropic fallback models
+use the same authentication. Other fallback providers still require their own
+credentials.
+
+---
 
 ### Anthropic Workload Identity Federation (WIF)
 
