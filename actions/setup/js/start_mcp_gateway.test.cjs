@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyBuiltinMCPRunnerIdentity,
+  isRootlessDockerDaemon,
   addInvocationLabel,
   applyOTLPIgnoreIfMissing,
   clearGatewayStartupMarker,
@@ -644,11 +645,60 @@ describe.each(["agenticworkflows", "safeoutputs"])("%s backend ownership", name 
     expect(() => applyBuiltinMCPRunnerIdentity({ mcpServers: { [name]: { container: "alpine:3.24", ...fields } } }, 1001, 123)).toThrow(`Invalid ${name} container`);
   });
 
+  it("runs as container root with every capability dropped under a rootless daemon", () => {
+    const backend = { container: "alpine:3.24", args: ["--network", "host"], env: { GITHUB_TOKEN: "${GITHUB_TOKEN}" } };
+    applyBuiltinMCPRunnerIdentity({ mcpServers: { [name]: backend } }, 1001, 123, true);
+    expect(backend.args).toEqual(["--network", "host", "--user", "0:0", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]);
+    expect(backend.env).toEqual({ HOME: "/tmp", GITHUB_TOKEN: "${GITHUB_TOKEN}", ...reportEnv });
+  });
+
+  it("does not need a runner identity under a rootless daemon", () => {
+    const backend = { container: "alpine:3.24" };
+    applyBuiltinMCPRunnerIdentity({ mcpServers: { [name]: backend } }, undefined, undefined, true);
+    expect(backend.args).toEqual(["--user", "0:0", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]);
+  });
+
+  it("preserves an explicitly configured container user under a rootless daemon", () => {
+    const backend = { container: "alpine:3.24", args: ["--user", "42:43"], env: { HOME: "/custom" } };
+    const original = structuredClone(backend);
+    applyBuiltinMCPRunnerIdentity({ mcpServers: { [name]: backend } }, 1001, 123, true);
+    expect(backend).toEqual({ ...original, env: { ...original.env, ...reportEnv } });
+  });
+
   it("applies identity before serializing the configuration sent to the gateway", () => {
     const source = fs.readFileSync(new URL("./start_mcp_gateway.cjs", import.meta.url), "utf8");
-    const identityIndex = source.indexOf("applyBuiltinMCPRunnerIdentity(configObj)");
+    const identityIndex = source.indexOf("applyBuiltinMCPRunnerIdentity(configObj,");
     expect(identityIndex).toBeGreaterThan(-1);
     expect(identityIndex).toBeLessThan(source.indexOf("mcpConfig = JSON.stringify(configObj)"));
+  });
+});
+
+describe("isRootlessDockerDaemon", () => {
+  it.each([
+    [["name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"], true],
+    [["name=rootless,foo=bar"], true],
+    [["name=seccomp,profile=default", "name=selinux"], false],
+    [["name=userns"], false],
+    [["name=rootlessish"], false],
+    [[], false],
+    [null, false],
+    [[42], false],
+  ])("reads %j as rootless=%s", (securityOptions, expected) => {
+    const info = vi.fn(() => JSON.stringify(securityOptions));
+    expect(isRootlessDockerDaemon(info)).toBe(expected);
+    expect(info).toHaveBeenCalledExactlyOnceWith(["info", "--format", "{{json .SecurityOptions}}"]);
+  });
+
+  it.each([
+    [
+      "the daemon is unreachable",
+      () => {
+        throw new Error("Cannot connect to the Docker daemon");
+      },
+    ],
+    ["the output is not JSON", () => "not json"],
+  ])("treats the daemon as rootful when %s", (_label, info) => {
+    expect(isRootlessDockerDaemon(info)).toBe(false);
   });
 });
 

@@ -1222,7 +1222,9 @@ async function main() {
     setFailed(`${ERR_CONFIG}: Configuration is missing required 'gateway' section`);
     return;
   }
-  applyBuiltinMCPRunnerIdentity(configObj);
+  const rootlessDocker = isRootlessDockerDaemon();
+  if (rootlessDocker) core.info("Rootless Docker daemon detected; built-in MCP backends run as container root with all capabilities dropped");
+  applyBuiltinMCPRunnerIdentity(configObj, process.geteuid?.(), process.getegid?.(), rootlessDocker);
   applyGatewayRuntimeTimeouts(configObj, process.env);
   const caMountArgs = prepareMCPServerCAs(configObj);
   mcpConfig = JSON.stringify(configObj);
@@ -1775,13 +1777,33 @@ if (require.main === module) {
 }
 
 /**
+ * Reports whether the Docker daemon runs rootless. A rootless daemon maps
+ * container root to the user running it and every other container UID to a
+ * subordinate ID, so the runner UID inside a container is a different host user.
+ * @param {(args: string[]) => string} [info]
+ * @returns {boolean}
+ */
+function isRootlessDockerDaemon(info = args => execFileSync("docker", args, { encoding: "utf8", timeout: 10000, maxBuffer: 64 * 1024, stdio: ["ignore", "pipe", "pipe"] })) {
+  let securityOptions;
+  try {
+    securityOptions = JSON.parse(info(["info", "--format", "{{json .SecurityOptions}}"]));
+  } catch {
+    return false;
+  }
+  return Array.isArray(securityOptions) && securityOptions.some(option => typeof option === "string" && /^name=rootless(?:,|$)/.test(option));
+}
+
+/**
  * Backend containers do not inherit the gateway container's Docker user.
  * Keep private logs and staged assets runner-owned for redaction and upload.
+ * Under a rootless daemon the runner is container root, so the backend runs as
+ * 0:0 with every capability dropped instead of as the runner UID.
  * @param {Record<string, unknown>} config
  * @param {number | undefined} [uid]
  * @param {number | undefined} [gid]
+ * @param {boolean} [rootless]
  */
-function applyBuiltinMCPRunnerIdentity(config, uid = process.geteuid?.(), gid = process.getegid?.()) {
+function applyBuiltinMCPRunnerIdentity(config, uid = process.geteuid?.(), gid = process.getegid?.(), rootless = false) {
   const servers = config.mcpServers;
   if (!servers || typeof servers !== "object") return;
   for (const [name, server] of Object.entries(servers)) {
@@ -1794,15 +1816,16 @@ function applyBuiltinMCPRunnerIdentity(config, uid = process.geteuid?.(), gid = 
     // Docker parses any suffix after -u as a username or UID, including -uroot.
     const hasExplicitUser = args.some(arg => arg === "--user" || arg === "-u" || arg.startsWith("--user=") || (arg.startsWith("-u") && !arg.startsWith("--")));
     if (hasExplicitUser && name !== "agenticworkflows") continue;
-    if (!hasExplicitUser && (!Number.isSafeInteger(uid) || !Number.isSafeInteger(gid) || uid === undefined || gid === undefined || uid < 0 || gid < 0)) {
+    if (!hasExplicitUser && !rootless && (!Number.isSafeInteger(uid) || !Number.isSafeInteger(gid) || uid === undefined || gid === undefined || uid < 0 || gid < 0)) {
       throw codedError(`Runner identity is required for the ${name} container`, ERR_CONFIG);
     }
     const env = "env" in server ? server.env : {};
     if (!env || typeof env !== "object" || Array.isArray(env)) {
       throw codedError(`Invalid ${name} container environment`, ERR_CONFIG);
     }
+    const identityArgs = rootless ? ["--user", "0:0", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"] : ["--user", `${uid}:${gid}`];
     Object.assign(server, {
-      ...(hasExplicitUser ? {} : { args: [...args, "--user", `${uid}:${gid}`] }),
+      ...(hasExplicitUser ? {} : { args: [...args, ...identityArgs] }),
       // /tmp is private to this backend container; /root is not writable as the runner.
       env: {
         ...(hasExplicitUser ? {} : { HOME: "/tmp" }),
@@ -1818,6 +1841,7 @@ module.exports = {
   resolveMCPConfigExpressions,
   addInvocationLabel,
   applyBuiltinMCPRunnerIdentity,
+  isRootlessDockerDaemon,
   applyOTLPIgnoreIfMissing,
   clearGatewayStartupMarker,
   createGatewayStderrPath,
