@@ -21,9 +21,24 @@ func rewriteArcDindPath(path string) string {
 func rewriteArcDindEngineCommand(command string) string {
 	arcDindPathLog.Print("Rewriting engine command for arc-dind topology")
 	rewritten := rewriteArcDindPath(command)
-	return fmt.Sprintf("if ! _GH_AW_EFFECTIVE_UID=\"$(id -u)\" || [[ ! \"$_GH_AW_EFFECTIVE_UID\" =~ ^[0-9]+$ ]] || (( 10#$_GH_AW_EFFECTIVE_UID == 0 )); then\n  echo \"AWF resolved a root or invalid ARC/DinD agent identity; refusing to run the agent\" >&2\n  exit 1\nfi\nexport HOME=%s\nexport GH_AW_HARNESS_TELEMETRY_DIR=\"%s/sandbox/agent\"\nexport GH_AW_PROMPT=\"%s\"\n%s",
-		awfArcDindHomePathExpr, awfArcDindRootPathExpr, rewriteArcDindPath(constants.AwPromptsFile), rewritten)
+	return fmt.Sprintf("%sexport HOME=%s\nexport GH_AW_HARNESS_TELEMETRY_DIR=\"%s/sandbox/agent\"\nexport GH_AW_PROMPT=\"%s\"\n%s",
+		arcDindAgentIdentityGuard, awfArcDindHomePathExpr, awfArcDindRootPathExpr, rewriteArcDindPath(constants.AwPromptsFile), rewritten)
 }
+
+// arcDindAgentIdentityGuard refuses a root agent, except where AWF reports a
+// rootless Docker daemon. There container root is the runner on the host, and
+// AWF runs the agent as root with an empty bounding set, so it is accepted only
+// when it holds no capabilities at all.
+const arcDindAgentIdentityGuard = `if ! _GH_AW_EFFECTIVE_UID="$(id -u)" || [[ ! "$_GH_AW_EFFECTIVE_UID" =~ ^[0-9]+$ ]]; then
+  echo "AWF resolved a root or invalid ARC/DinD agent identity; refusing to run the agent" >&2
+  exit 1
+fi
+if (( 10#$_GH_AW_EFFECTIVE_UID == 0 )) && ! { [[ "${AWF_DOCKER_ROOTLESS:-}" == "true" ]] &&
+  grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status && grep -Eq '^CapBnd:[[:space:]]+0+$' /proc/self/status; }; then
+  echo "AWF resolved a root or invalid ARC/DinD agent identity; refusing to run the agent" >&2
+  exit 1
+fi
+`
 
 // buildAWFImageTagWithDigests returns an image tag value for AWF's --image-tag flag.
 // When known firewall container digests are available, it appends AWF's digest

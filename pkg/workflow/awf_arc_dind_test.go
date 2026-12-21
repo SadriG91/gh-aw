@@ -190,16 +190,22 @@ func TestArcDindEngineCommandRejectsRootIdentity(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		uid         string
+		rootless    string
 		wantErr     bool
 		wantStarted bool
 	}{
 		{name: "non-root", uid: "1000", wantStarted: true},
+		{name: "non-root under rootless Docker", uid: "1000", rootless: "true", wantStarted: true},
 		{name: "root", uid: "0", wantErr: true},
 		{name: "invalid", uid: "unknown", wantErr: true},
+		// This test process keeps a full bounding set, so a rootless root is
+		// still refused: only a root agent with no capabilities may run.
+		{name: "root with capabilities under rootless Docker", uid: "0", rootless: "true", wantErr: true},
+		{name: "root with a rootless flag other than true", uid: "0", rootless: "1", wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", WrapCommandInShell(rewriteArcDindEngineCommand("echo agent-started")))
-			cmd.Env = append(cmd.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"), "TEST_UID="+tt.uid)
+			cmd.Env = append(cmd.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"), "TEST_UID="+tt.uid, "AWF_DOCKER_ROOTLESS="+tt.rootless)
 			out, err := cmd.CombinedOutput()
 			if tt.wantErr {
 				require.Error(t, err)
